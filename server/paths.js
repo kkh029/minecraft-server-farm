@@ -12,6 +12,7 @@ module.exports = {
   PUBLIC_DIR: path.join(ROOT, 'public'),
   AUTHPACK_SRC: path.join(__dirname, 'authpack'),
   CONFIG_FILE: path.join(DATA, 'config.json'),
+  ACCOUNTS_FILE: path.join(DATA, 'accounts.json'),
   SERVERS_FILE: path.join(DATA, 'servers.json'),
   RUNTIME_FILE: path.join(DATA, 'runtime.json'),
   BDS_DIR: path.join(DATA, 'bedrock'),

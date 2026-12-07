@@ -1,6 +1,6 @@
 'use strict';
 const crypto = require('crypto');
-const { CONFIG_FILE, SERVERS_FILE } = require('./paths');
+const { CONFIG_FILE, ACCOUNTS_FILE, SERVERS_FILE } = require('./paths');
 const { HttpError, readJson, writeJson, newId } = require('./util');
 
 const DEFAULT_CONFIG = {
@@ -18,6 +18,8 @@ const DEFAULT_CONFIG = {
   bdsVersion: null, // null = newest installed version
   eulaAcceptedAt: null,
 };
+
+const ADMIN_USERNAME = 'admin';
 
 // NetherNet: clients do the handshake over TCP on `port`, then play over UDP. Each server gets its own block of
 // UDP ports for that. Players report a single shared port (BDS's default) failing for internet joins with error
@@ -37,6 +39,7 @@ const SERVER_DEFAULTS = {
   maxPlayers: 10,
   levelSeed: '',
   protect: true,
+  visibility: 'private',
   onlineMode: true,
 };
 
@@ -55,9 +58,22 @@ class Store {
       this.config.sessionSecret = crypto.randomBytes(32).toString('hex');
       this.saveConfig();
     }
+    this.accounts = new Map(readJson(ACCOUNTS_FILE, []).map((account) => [account.username, account]));
     this.servers = readJson(SERVERS_FILE, []);
     let migrated = false;
     for (const s of this.servers) {
+      if (!s.owner) {
+        s.owner = ADMIN_USERNAME;
+        migrated = true;
+      }
+      if (!s.visibility) {
+        s.visibility = SERVER_DEFAULTS.visibility;
+        migrated = true;
+      }
+      if (!Array.isArray(s.managers)) {
+        s.managers = [];
+        migrated = true;
+      }
       // Every server made before Java Edition support is a Bedrock server.
       if (!EDITIONS.includes(s.edition)) {
         s.edition = 'bedrock';
@@ -72,12 +88,20 @@ class Store {
     if (migrated) this.saveServers();
   }
 
-  saveConfig() {
-    writeJson(CONFIG_FILE, this.config);
+  saveConfig(config = this.config) {
+    writeJson(CONFIG_FILE, config);
+    this.config = config;
   }
 
-  saveServers() {
-    writeJson(SERVERS_FILE, this.servers);
+  saveAccount(account) {
+    const accounts = new Map(this.accounts).set(account.username, account);
+    writeJson(ACCOUNTS_FILE, [...accounts.values()]);
+    this.accounts = accounts;
+  }
+
+  saveServers(servers = this.servers) {
+    writeJson(SERVERS_FILE, servers);
+    this.servers = servers;
   }
 
   getServer(id) {
@@ -134,7 +158,7 @@ class Store {
     if (p + 1 >= u0 && p <= u1) throw new HttpError(409, `포트 ${p}가 이 서버의 UDP 범위(${u0}-${u1})와 겹칩니다.`);
   }
 
-  createServer(input) {
+  createServer(input, owner) {
     const edition = input?.edition ?? 'bedrock';
     if (!EDITIONS.includes(edition)) throw new HttpError(400, '에디션은 bedrock 또는 java여야 합니다.');
     const fields = normalizeServerInput(input, null, edition);
@@ -142,6 +166,8 @@ class Store {
     const ports = edition === 'java' ? {} : { udpPortStart: fields.udpPortStart ?? this.nextFreeUdpStart(null, [port, port + 1]) };
     const server = {
       id: newId(),
+      owner,
+      managers: [],
       edition,
       ...SERVER_DEFAULTS,
       ...EDITION_DEFAULTS[edition],
@@ -151,8 +177,7 @@ class Store {
       createdAt: new Date().toISOString(),
     };
     this.checkPorts(server);
-    this.servers.push(server);
-    this.saveServers();
+    this.saveServers([...this.servers, server]);
     return server;
   }
 
@@ -162,16 +187,26 @@ class Store {
       throw new HttpError(400, '만든 뒤에는 에디션을 바꿀 수 없습니다 (Java와 Bedrock은 월드 형식이 다릅니다).');
     }
     const fields = normalizeServerInput(input, server, server.edition);
-    this.checkPorts({ ...server, ...fields });
-    Object.assign(server, fields);
-    this.saveServers();
-    return server;
+    const updated = { ...server, ...fields };
+    this.checkPorts(updated);
+    return this.replaceServer(updated);
+  }
+
+  setServerManager(id, username, enabled) {
+    const server = this.requireServer(id);
+    if (server.managers.includes(username) === enabled) return server;
+    const managers = enabled ? [...server.managers, username] : server.managers.filter((name) => name !== username);
+    return this.replaceServer({ ...server, managers });
+  }
+
+  replaceServer(updated) {
+    this.saveServers(this.servers.map((s) => s.id === updated.id ? updated : s));
+    return updated;
   }
 
   removeServer(id) {
     this.requireServer(id);
-    this.servers = this.servers.filter((s) => s.id !== id);
-    this.saveServers();
+    this.saveServers(this.servers.filter((s) => s.id !== id));
   }
 }
 
@@ -195,6 +230,10 @@ function normalizeServerInput(input, existing, edition) {
   if (has('difficulty')) {
     if (!DIFFICULTIES.includes(input.difficulty)) throw new HttpError(400, '난이도가 올바르지 않습니다.');
     out.difficulty = input.difficulty;
+  }
+  if (input.visibility !== undefined) {
+    if (!['public', 'private'].includes(input.visibility)) throw new HttpError(400, '공개 설정이 올바르지 않습니다.');
+    out.visibility = input.visibility;
   }
   if (has('transport') && !java) {
     if (!TRANSPORTS.includes(input.transport)) throw new HttpError(400, '네트워크 방식이 올바르지 않습니다.');
@@ -241,4 +280,4 @@ function intInRange(value, min, max, label) {
   return n;
 }
 
-module.exports = { Store, EDITIONS, GAMEMODES, DIFFICULTIES, TRANSPORTS, SERVER_DEFAULTS, EDITION_DEFAULTS, UDP_BLOCK, JAVA_MEMORY_MB };
+module.exports = { Store, ADMIN_USERNAME, EDITIONS, GAMEMODES, DIFFICULTIES, TRANSPORTS, SERVER_DEFAULTS, EDITION_DEFAULTS, UDP_BLOCK, JAVA_MEMORY_MB };

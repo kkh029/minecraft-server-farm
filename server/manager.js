@@ -764,6 +764,19 @@ class Manager extends EventEmitter {
   }
 
   // ---------- views ----------
+  openServerView(server) {
+    const rt = this.runtime(server.id);
+    if (rt.status !== 'running') return null;
+    const { id, name, edition, port, visibility, owner, maxPlayers } = server;
+    return {
+      id, name, edition, port, visibility, owner, maxPlayers,
+      version: rt.version,
+      playerCount: rt.players.size,
+      protect: rt.protect,
+      ...(visibility === 'public' && rt.protect && rt.pin ? { pin: rt.pin } : {}),
+    };
+  }
+
   serverView(server) {
     const rt = this.runtime(server.id);
     const java = server.edition === 'java';
