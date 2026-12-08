@@ -99,6 +99,27 @@ class Store {
     this.accounts = accounts;
   }
 
+  // Worlds are never deleted along with an account: the servers it owns pass to `heir`. It is also taken off the
+  // manager list of everyone else's servers. Returns how many servers changed owner.
+  removeAccount(username, heir) {
+    if (!this.accounts.has(username)) throw new HttpError(404, '계정을 찾을 수 없습니다.');
+    let transferred = 0;
+    const servers = this.servers.map((s) => {
+      const owned = s.owner === username;
+      if (!owned && !s.managers.includes(username)) return s;
+      if (owned) transferred += 1;
+      const managers = s.managers.filter((name) => name !== username && !(owned && name === heir));
+      return { ...s, owner: owned ? heir : s.owner, managers };
+    });
+    // Servers first: if the second write fails, the account still exists and nothing points at a missing owner.
+    if (servers.some((s, i) => s !== this.servers[i])) this.saveServers(servers);
+    const accounts = new Map(this.accounts);
+    accounts.delete(username);
+    writeJson(ACCOUNTS_FILE, [...accounts.values()]);
+    this.accounts = accounts;
+    return transferred;
+  }
+
   saveServers(servers = this.servers) {
     writeJson(SERVERS_FILE, servers);
     this.servers = servers;

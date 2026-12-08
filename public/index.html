@@ -255,6 +255,10 @@
           <h4>가입 신청</h4>
           <div id="account-requests" class="account-requests" aria-live="polite"></div>
         </section>
+        <section class="set-section">
+          <h4>계정</h4>
+          <div id="account-list" class="account-requests" aria-live="polite"></div>
+        </section>
         <form id="settings-form">
           <section class="set-section">
             <h4>동시 실행 수</h4>
@@ -372,7 +376,7 @@
   <dialog id="dlg-account" class="dialog dialog-small">
     <form id="pw-form" class="dialog-body">
       <header class="dialog-head">
-        <h3>계정 비밀번호 변경</h3>
+        <h3>계정 설정</h3>
         <button type="button" class="icon-btn" data-close aria-label="닫기"></button>
       </header>
       <div class="dialog-scroll account-fields">
@@ -390,7 +394,31 @@
         </label>
       </div>
       <footer class="dialog-foot">
+        <button type="button" class="btn ghost danger" id="btn-withdraw" hidden>회원 탈퇴</button>
+        <div class="spacer"></div>
         <button type="submit" class="btn primary">비밀번호 변경</button>
+      </footer>
+    </form>
+  </dialog>
+
+  <dialog id="dlg-withdraw" class="dialog dialog-small" aria-labelledby="withdraw-title">
+    <form id="withdraw-form" class="dialog-body">
+      <header class="dialog-head">
+        <h3 id="withdraw-title">회원 탈퇴</h3>
+        <button type="button" class="icon-btn" data-close aria-label="닫기"></button>
+      </header>
+      <div class="dialog-scroll account-fields">
+        <p id="withdraw-text"></p>
+        <input id="withdraw-user" type="text" name="username" autocomplete="username" readonly hidden>
+        <label class="field">
+          <span>비밀번호 확인</span>
+          <input type="password" id="withdraw-pw" autocomplete="current-password" maxlength="200" required>
+        </label>
+        <p id="withdraw-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-foot">
+        <button type="button" class="btn" data-close>취소</button>
+        <button type="submit" class="btn danger">탈퇴</button>
       </footer>
     </form>
   </dialog>

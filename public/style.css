@@ -121,6 +121,7 @@ p { margin: 0; }
 .btn.danger:hover:not(:disabled) { background: var(--danger-soft); border-color: var(--danger); }
 .btn.ghost { border-color: transparent; background: transparent; color: var(--text-2); }
 .btn.ghost:hover { background: var(--surface-2); color: var(--text); }
+.btn.ghost.danger, .btn.ghost.danger:hover { color: var(--danger); }
 .btn.block { width: 100%; height: 42px; }
 .btn.sm { height: 30px; padding: 0 10px; font-size: 13px; }
 .btn svg, .icon-btn svg { width: 16px; height: 16px; flex: none; }
@@ -343,6 +344,7 @@ input[type="range"] { height: auto; padding: 0; border: 0; accent-color: var(--a
 .account-request { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--surface-2); }
 .account-request small { display: block; }
 .account-request b { overflow-wrap: anywhere; }
+.account-actions { display: flex; gap: 6px; flex: none; }
 .sharing-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 .sharing-form > .form-error { grid-column: 1 / -1; }
 .fw-status { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 13.5px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); }

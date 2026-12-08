@@ -150,7 +150,7 @@
     $('#btn-new').disabled = true;
     for (const dialog of $$('dialog[open]')) dialog.close();
     cards.clear();
-    const elements = ['#stats', '#banners', '#servers', '#shared-servers', '#open-servers', '#account-requests', '#sharing-members', '#console-log', '#console-players', '#confirm-text', '#props-list', '#toasts'];
+    const elements = ['#stats', '#banners', '#servers', '#shared-servers', '#open-servers', '#account-requests', '#account-list', '#sharing-members', '#console-log', '#console-players', '#confirm-text', '#withdraw-text', '#props-list', '#toasts'];
     for (const selector of elements) {
       const el = $(selector);
       el.replaceChildren();
@@ -158,7 +158,7 @@
     }
     const toasts = $('#toasts');
     if (toasts.hidePopover && toasts.matches(':popover-open')) toasts.hidePopover();
-    for (const selector of ['#server-form', '#sharing-form', '#pw-form', '#auth-form']) $(selector).reset();
+    for (const selector of ['#server-form', '#sharing-form', '#pw-form', '#withdraw-form', '#auth-form']) $(selector).reset();
     propsRequest += 1;
     consoleId = null;
     consoleLoading = false;
@@ -849,6 +849,30 @@
           await api('POST', `api/admin/accounts/${encodeURIComponent(username)}/approve`);
           toast(`${username}님의 가입 신청을 승인했습니다.`);
         });
+      case 'reject-account': {
+        const username = btn.dataset.username;
+        if (await confirmBox('가입 신청 거절', `<b>${esc(username)}</b>님의 가입 신청을 거절할까요?<br><br>신청 내역이 지워지며, 같은 아이디로 다시 신청할 수 있습니다.`, '거절', true)) {
+          return withBusy(btn, async () => {
+            await api('DELETE', `api/admin/accounts/${encodeURIComponent(username)}`);
+            toast(`${username}님의 가입 신청을 거절했습니다.`);
+          });
+        }
+        return;
+      }
+      case 'delete-account': {
+        const username = btn.dataset.username;
+        const servers = Number(btn.dataset.servers) || 0;
+        const fate = servers
+          ? `<br><br>이 계정이 만든 서버 <b>${servers}개</b>는 지워지지 않고 <b>admin</b> 계정의 서버가 됩니다.`
+          : '';
+        if (await confirmBox('계정 삭제', `<b>${esc(username)}</b> 계정을 삭제할까요?<br><br>이 계정은 바로 로그아웃되고 다시 로그인할 수 없습니다. 공동 관리하던 서버에서도 빠집니다.${fate}`, '삭제', true)) {
+          return withBusy(btn, async () => {
+            const { transferred } = await api('DELETE', `api/admin/accounts/${encodeURIComponent(username)}`);
+            toast(`${username} 계정을 삭제했습니다.${transferred ? ` 서버 ${transferred}개가 admin 계정으로 넘어왔습니다.` : ''}`);
+          });
+        }
+        return;
+      }
       case 'fw-check':
         return withBusy(btn, async () => {
           const fw = await api('POST', 'api/firewall/check');
@@ -865,8 +889,37 @@
   $('#btn-account').addEventListener('click', () => {
     $('#pw-form').reset();
     $('#pw-user').value = account.username;
+    $('#btn-withdraw').hidden = isAdmin();
     $('#dlg-account').showModal();
     $('#pw-current').focus();
+  });
+  $('#btn-withdraw').addEventListener('click', () => {
+    const owned = S ? S.servers.filter(isServerOwner).length : 0;
+    $('#withdraw-form').reset();
+    $('#withdraw-user').value = account.username;
+    $('#withdraw-text').innerHTML = `<b>${esc(account.username)}</b> 계정을 삭제합니다. 다시 로그인할 수 없고, 공동 관리하던 서버에서도 빠집니다.${owned
+      ? `<br><br>내가 만든 서버 <b>${owned}개</b>는 지워지지 않고 관리자(admin)에게 넘어갑니다. 넘기고 싶지 않은 서버는 먼저 삭제하세요.`
+      : ''}`;
+    $('#withdraw-error').hidden = true;
+    $('#dlg-account').close();
+    $('#dlg-withdraw').showModal();
+    $('#withdraw-pw').focus();
+  });
+  $('#withdraw-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const error = $('#withdraw-error');
+    const button = e.submitter;
+    if (button) button.disabled = true;
+    error.hidden = true;
+    try {
+      await api('POST', 'api/auth/withdraw', { password: $('#withdraw-pw').value });
+      showAuth('login', { notice: '탈퇴했습니다. 계정이 삭제되었습니다.' });
+    } catch (ex) {
+      error.textContent = ex.message;
+      error.hidden = false;
+    } finally {
+      if (button) button.disabled = false;
+    }
   });
   $('#btn-logout').innerHTML = `${ICON.logout}<span class="label">로그아웃</span>`;
   $('#btn-logout').addEventListener('click', async () => {
@@ -1291,8 +1344,17 @@
     patch($('#account-requests'), requests.length ? requests.map(({ username, requestedAt }) => `
       <div class="account-request">
         <div><b>${esc(username)}</b><small class="muted">${esc(new Date(requestedAt).toLocaleString('ko-KR'))}</small></div>
-        <button class="btn sm primary" type="button" data-action="approve-account" data-username="${esc(username)}" aria-label="${esc(username)} 가입 승인">승인</button>
+        <div class="account-actions">
+          <button class="btn sm" type="button" data-action="reject-account" data-username="${esc(username)}" aria-label="${esc(username)} 가입 거절">거절</button>
+          <button class="btn sm primary" type="button" data-action="approve-account" data-username="${esc(username)}" aria-label="${esc(username)} 가입 승인">승인</button>
+        </div>
       </div>`).join('') : '<p class="muted">대기 중인 가입 신청이 없습니다.</p>');
+    const members = S.memberAccounts || [];
+    patch($('#account-list'), members.length ? members.map(({ username, approvedAt, servers }) => `
+      <div class="account-request">
+        <div><b>${esc(username)}</b><small class="muted">${servers ? `서버 ${servers}개 · ` : ''}${esc(new Date(approvedAt).toLocaleDateString('ko-KR'))} 승인</small></div>
+        <button class="btn sm danger" type="button" data-action="delete-account" data-username="${esc(username)}" data-servers="${servers}" aria-label="${esc(username)} 계정 삭제">삭제</button>
+      </div>`).join('') : '<p class="muted">승인된 계정이 없습니다.</p>');
     const sz = sizing($('#est-ram').value);
     const range = $('#max-range');
     const auto = $('#max-auto').checked;
