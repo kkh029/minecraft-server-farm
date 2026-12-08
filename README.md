@@ -157,6 +157,19 @@ Windows 방화벽은 프로그램을 **실행 파일 경로**로 기억합니다
 
 규칙은 모두 「Minecraft Server Farm」 그룹으로 만들어집니다. 옵션: 공용 네트워크도 허용하려면 `firewall-setup.bat -IncludePublic`, 규칙을 지우려면 `firewall-setup.bat -Remove`. 프로젝트 폴더를 옮기면 경로가 바뀌니 다시 실행하세요. 포털 화면에 규칙 상태가 표시되고, 규칙이 없으면 안내가 뜹니다.
 
+## 부팅할 때 자동 실행 (Windows)
+
+**관리자 PowerShell**에서 `.\autostart-setup.ps1`을 실행하면, 로그인하지 않아도 부팅 30초 뒤에 포털이 켜집니다. 포털과 마인크래프트 서버는 인터넷에서 오는 접속을 받으므로 SYSTEM이나 내 계정이 아니라 전용 일반 계정(`mcfarm`)으로 실행합니다. 스크립트가 하는 일:
+
+- 로그인할 수 없는 전용 계정을 만들고 예약 작업을 실행할 권한만 줍니다.
+- `node.exe`를 `%ProgramFiles%\MinecraftServerFarm`으로 복사합니다 (전용 계정은 내 사용자 폴더 안의 Node를 읽을 수 없습니다). Node를 업데이트하면 다시 실행하세요.
+- 전용 계정이 `data` 폴더만 수정할 수 있게 하고, 프로젝트의 나머지 폴더에는 쓰지 못하게 합니다.
+- 방화벽 규칙을 새 `node.exe` 경로에 맞추고(`firewall-setup.ps1`), 예약 작업 `MinecraftServerFarm`을 등록해 바로 시작합니다.
+
+실행 중인 마인크래프트 서버가 있으면 먼저 포털에서 정지하세요. nginx 같은 HTTPS 프록시 뒤에서 쓴다면 `-TrustProxy <프록시 주소>`를 붙입니다(기본은 환경 변수 `TRUST_PROXY`). 해제는 `.\autostart-setup.ps1 -Remove`, 로그는 `data\portal.log`입니다.
+
+Windows에서 `C:\` 바로 아래나 다른 드라이브에 만든 폴더는 기본적으로 어느 계정이든 쓸 수 있습니다. 전용 계정이 그런 곳의 파일을 바꾸거나 지우지 못하게 하려면 `-DenyWrite`로 폴더를 지정하세요 (예: `.\autostart-setup.ps1 -DenyWrite 'D:\','E:\사진'`). 하위 전체에 적용하므로 큰 드라이브는 몇 분 걸리고, 읽기는 막지 않습니다. 지정한 폴더는 기억해 두므로 다시 실행하거나 해제할 때 또 적지 않아도 됩니다.
+
 ## Linux에서 실행하기 (Ubuntu)
 
 필요한 것: Mojang이 지원하는 Ubuntu 22.04 이상(x86_64), Node.js 18.17 이상.
@@ -201,6 +214,7 @@ sh start.sh
 ```
 start.bat / start.sh               포털 실행 (Windows / Linux)
 firewall-setup.bat / .ps1          Windows 방화벽 규칙 등록 (한 번)
+autostart-setup.ps1                Windows 부팅 시 자동 실행 등록 (전용 계정)
 linux/minecraft-server-farm.service  Linux systemd 서비스 예시
 docs/screenshots/                  README용 화면 캡처
 server/            포털 백엔드 (Node.js + Express)
