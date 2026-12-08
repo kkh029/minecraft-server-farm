@@ -99,17 +99,39 @@ app.post('/api/auth/password', (req, res) => {
   res.json({ ok: true });
 });
 
+// A member leaving on their own. Their servers pass to the admin, as when the admin deletes the account.
+app.post('/api/auth/withdraw', (req, res) => {
+  const transferred = auth.withdraw(clientIp(req), req.account.username, req.body?.password);
+  auth.clear(res);
+  scheduleState();
+  res.json({ ok: true, transferred });
+});
+
 function requireAdmin(req, res, next) {
   if (req.account.role !== 'admin') throw new HttpError(403, '관리자만 사용할 수 있습니다.');
   next();
 }
 
+// Approved accounts with how many servers each owns (what deleting the account would hand to the admin).
+function memberAccounts() {
+  return auth.approvedAccounts().map((a) => ({
+    ...a, servers: store.servers.filter((s) => s.owner === a.username).length,
+  }));
+}
+
 app.use('/api/admin', requireAdmin);
-app.get('/api/admin/accounts', (req, res) => res.json({ pending: auth.pendingAccounts() }));
+app.get('/api/admin/accounts', (req, res) => res.json({ pending: auth.pendingAccounts(), members: memberAccounts() }));
 app.post('/api/admin/accounts/:username/approve', (req, res) => {
   auth.approve(req.params.username);
   scheduleState();
   res.json({ ok: true });
+});
+// Rejects a pending request or deletes an approved account. The state push that follows closes that account's
+// live streams (streamAccount).
+app.delete('/api/admin/accounts/:username', (req, res) => {
+  const transferred = auth.remove(normalizeUsername(req.params.username));
+  scheduleState();
+  res.json({ ok: true, transferred });
 });
 
 // ---------- state ----------
@@ -173,6 +195,7 @@ function snapshotFor(account, shared, disk) {
     firewall: firewall.state,
     hosts: hosts(),
     pendingAccounts: auth.pendingAccounts(),
+    memberAccounts: memberAccounts(),
   };
 }
 

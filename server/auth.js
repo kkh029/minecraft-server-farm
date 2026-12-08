@@ -140,12 +140,38 @@ class Auth {
       .map(({ username, requestedAt }) => ({ username, requestedAt }));
   }
 
+  approvedAccounts() {
+    return [...this.store.accounts.values()]
+      .filter((a) => a.status === 'approved')
+      .map(({ username, approvedAt }) => ({ username, approvedAt }));
+  }
+
   approve(username) {
     const account = this.store.accounts.get(username);
     if (!account) throw new HttpError(404, '가입 신청을 찾을 수 없습니다.');
     if (account.status === 'pending') {
       this.store.saveAccount({ ...account, status: 'approved', approvedAt: new Date().toISOString() });
     }
+  }
+
+  // Rejects a pending request or deletes an approved account; returns how many servers passed to the admin.
+  // The account's sessions end by themselves: authenticate() no longer finds it, and a later account with the
+  // same name has another password hash, so old cookies don't match it either.
+  remove(username) {
+    if (username === ADMIN_USERNAME) throw new HttpError(400, 'admin 계정은 삭제할 수 없습니다.');
+    return this.store.removeAccount(username, ADMIN_USERNAME);
+  }
+
+  // A member deleting their own account. The password is asked again so that a session left open on someone
+  // else's screen can't do it; wrong guesses count towards the same lockout as failed logins.
+  withdraw(ip, username, password) {
+    if (username === ADMIN_USERNAME) throw new HttpError(400, 'admin 계정은 탈퇴할 수 없습니다.');
+    this.checkLimit(this.failures, ip, '비밀번호 확인');
+    if (!verifyPassword(password, this.account(username).passwordHash)) {
+      this.recordAttempt(this.failures, ip);
+      throw new HttpError(400, '비밀번호가 올바르지 않습니다.');
+    }
+    return this.remove(username);
   }
 
   login(ip, username, password) {
