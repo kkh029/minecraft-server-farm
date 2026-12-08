@@ -63,19 +63,21 @@
     orphaned: { label: '연결 끊김', cls: 'orphan' },
   };
 
-  async function api(method, url, body) {
+  async function api(method, url, body, { signal } = {}) {
     const res = await fetch(url, {
       method,
       headers: body !== undefined ? { 'content-type': 'application/json' } : {},
       body: body !== undefined ? JSON.stringify(body) : undefined,
       credentials: 'same-origin',
+      cache: 'no-store',
+      signal,
     });
     let data = null;
     try {
       data = await res.json();
     } catch { /* empty body */ }
-    if (res.status === 401 && !url.startsWith('api/auth')) {
-      showAuth('login');
+    if (res.status === 401 && !signal?.aborted && !url.startsWith('api/auth')) {
+      showAuth('login', { notice: '다시 로그인해 주세요.' });
     }
     if (!res.ok) throw new Error(data?.error || `요청에 실패했습니다 (${res.status})`);
     return data;
@@ -135,97 +137,227 @@
 
   // ---------- auth ----------
   let authMode = 'login';
-  let es = null;
+  let account = null;
+  let disconnectDashboard = null;
   let S = null;
+  const isAdmin = () => account?.role === 'admin';
 
-  function showAuth(mode) {
-    authMode = mode;
-    if (es) {
-      es.close();
-      es = null;
+  function clearDashboard() {
+    disconnectDashboard?.();
+    disconnectDashboard = null;
+    S = null;
+    account = null;
+    $('#btn-new').disabled = true;
+    for (const dialog of $$('dialog[open]')) dialog.close();
+    cards.clear();
+    const elements = ['#stats', '#banners', '#servers', '#shared-servers', '#open-servers', '#account-requests', '#sharing-members', '#console-log', '#console-players', '#confirm-text', '#props-list', '#toasts'];
+    for (const selector of elements) {
+      const el = $(selector);
+      el.replaceChildren();
+      htmlCache.delete(el);
     }
+    const toasts = $('#toasts');
+    if (toasts.hidePopover && toasts.matches(':popover-open')) toasts.hidePopover();
+    for (const selector of ['#server-form', '#sharing-form', '#pw-form', '#auth-form']) $(selector).reset();
+    propsRequest += 1;
+    consoleId = null;
+    consoleLoading = false;
+    consoleBuffer = [];
+  }
+
+  function showAuth(mode, { username = '', notice = '' } = {}) {
+    authMode = mode;
+    clearDashboard();
     $('#app').hidden = true;
     $('#auth').hidden = false;
     const setup = mode === 'setup';
-    $('#auth-title').textContent = setup ? '관리자 비밀번호 만들기' : '관리자 로그인';
+    const register = mode === 'register';
+    $('#auth-title').textContent = setup ? '관리자 계정 초기 설정' : register ? '가입 신청' : '로그인';
     $('#auth-desc').textContent = setup
-      ? '이 포털을 처음 실행했습니다. 서버를 켜고 끌 수 있는 관리자 비밀번호를 정하세요 (8자 이상).'
-      : '포털 관리자 비밀번호를 입력하세요.';
+      ? 'admin 계정에서 사용할 비밀번호를 정하세요 (8자 이상).'
+      : register ? '아이디와 비밀번호(8자 이상)를 입력하세요. 관리자가 승인하면 로그인할 수 있습니다.' : '포털 계정으로 로그인하세요.';
+    const user = $('#auth-user');
+    user.value = setup ? 'admin' : username;
+    user.readOnly = setup;
+    $('#auth-user-hint').hidden = !register;
     $('#auth-pw2-wrap').hidden = !setup;
-    $('#auth-pw').autocomplete = setup ? 'new-password' : 'current-password';
-    $('#auth-submit').textContent = setup ? '시작하기' : '로그인';
+    $('#auth-pw2').required = setup;
+    const pw = $('#auth-pw');
+    pw.autocomplete = setup || register ? 'new-password' : 'current-password';
+    pw.minLength = setup || register ? 8 : 1;
+    $('#auth-submit').textContent = setup ? '시작하기' : register ? '가입 신청 보내기' : '로그인';
+    $('#auth-switch').hidden = setup;
+    $('#auth-switch').textContent = register ? '로그인으로 돌아가기' : '가입 신청';
     $('#auth-error').hidden = true;
-    $('#auth-pw').value = '';
-    $('#auth-pw2').value = '';
-    $('#auth-pw').focus();
+    $('#auth-notice').hidden = !notice;
+    $('#auth-notice').textContent = notice;
+    (username || setup ? pw : user).focus();
   }
 
+  $('#auth-switch').addEventListener('click', () => showAuth(authMode === 'register' ? 'login' : 'register'));
   $('#auth-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const pw = $('#auth-pw').value;
+    const body = { username: $('#auth-user').value.trim(), password: $('#auth-pw').value };
     const err = $('#auth-error');
+    const submit = $('#auth-submit');
     err.hidden = true;
+    $('#auth-notice').hidden = true;
+    submit.disabled = true;
+    $('#auth-switch').disabled = true;
     try {
-      if (authMode === 'setup') {
-        if (pw.length < 8) throw new Error('비밀번호는 8자 이상이어야 합니다.');
-        if (pw !== $('#auth-pw2').value) throw new Error('비밀번호 확인이 일치하지 않습니다.');
-        await api('POST', 'api/auth/setup', { password: pw });
-      } else {
-        await api('POST', 'api/auth/login', { password: pw });
+      if (authMode === 'register') {
+        await api('POST', 'api/auth/register', body);
+        showAuth('login', { username: body.username, notice: '가입을 신청했습니다. 승인된 뒤 로그인하세요.' });
+        return;
       }
-      showApp();
+      const setup = authMode === 'setup';
+      if (setup && body.password !== $('#auth-pw2').value) throw new Error('비밀번호 확인이 일치하지 않습니다.');
+      const data = await api('POST', setup ? 'api/auth/setup' : 'api/auth/login', body);
+      const viewer = data?.account ?? (await api('GET', 'api/auth/status'))?.account;
+      if (!viewer?.username) throw new Error('계정 정보를 받지 못했습니다. 페이지를 새로고침한 뒤 다시 로그인해 주세요.');
+      showApp(viewer);
     } catch (ex) {
       err.textContent = ex.message;
       err.hidden = false;
+    } finally {
+      submit.disabled = false;
+      $('#auth-switch').disabled = false;
     }
   });
 
-  function showApp() {
+  function showApp(viewer) {
+    clearDashboard();
+    account = viewer;
     $('#auth').hidden = true;
     $('#app').hidden = false;
+    $('#bds-chip').hidden = true;
+    for (const selector of ['#my-server-section', '#shared-section', '#open-server-section']) $(selector).hidden = true;
+    for (const selector of ['#server-count', '#open-server-count']) $(selector).textContent = '';
+    for (const selector of ['#stats', '#banners', '#btn-settings']) $(selector).hidden = !isAdmin();
+    $('#btn-settings').disabled = true;
+    $('#btn-account').textContent = account.username;
+    $('#btn-account').title = `${account.username} 계정 설정`;
+    showDashboardStatus('서버 목록을 불러오는 중입니다.');
     connect();
   }
 
+  function showDashboardStatus(message) {
+    const status = $('#dashboard-status');
+    status.textContent = message;
+    status.hidden = !message;
+  }
+
+  function applyDashboardState(state) {
+    if (!state?.account?.username || !Array.isArray(state.servers) || !Array.isArray(state.openServers)) {
+      throw new Error('서버 목록 응답 형식이 올바르지 않습니다.');
+    }
+    if (state.account.username !== account.username) {
+      showApp(state.account);
+      return false;
+    }
+    if (state.capturedAt < S?.capturedAt) return false;
+    S = state;
+    render();
+    $('#my-server-section').hidden = false;
+    $('#open-server-section').hidden = false;
+    showDashboardStatus('');
+    return true;
+  }
+
   function connect() {
-    if (es) es.close();
-    es = new EventSource('api/events');
-    es.addEventListener('open', () => setConn(true));
-    es.addEventListener('state', (e) => {
-      S = JSON.parse(e.data);
-      setConn(true);
-      render();
+    const liveTimeout = 9000;
+    disconnectDashboard?.();
+    let active = true;
+    let lastLiveState = 0;
+    let snapshotRequest = null;
+    setConn(false);
+
+    async function refreshSnapshot() {
+      if (!active || snapshotRequest) return;
+      const controller = new AbortController();
+      snapshotRequest = controller;
+      const timeout = setTimeout(() => controller.abort(), liveTimeout);
+      try {
+        const state = await api('GET', 'api/state', undefined, { signal: controller.signal });
+        if (active && !controller.signal.aborted) applyDashboardState(state);
+      } catch {
+        if (active && Date.now() - lastLiveState >= liveTimeout) {
+          showDashboardStatus(S ? '서버 목록을 갱신하지 못했습니다. 다시 시도하는 중입니다.' : '서버 목록을 불러오지 못했습니다. 다시 시도하는 중입니다.');
+        }
+      } finally {
+        clearTimeout(timeout);
+        snapshotRequest = null;
+      }
+    }
+
+    refreshSnapshot();
+    const stream = typeof EventSource === 'function' ? new EventSource('api/events') : null;
+    stream?.addEventListener('state', (e) => {
+      if (!active) return;
+      try {
+        if (!applyDashboardState(JSON.parse(e.data))) return;
+        lastLiveState = Date.now();
+        snapshotRequest?.abort();
+        setConn(true);
+      } catch {
+        refreshSnapshot();
+      }
     });
-    es.addEventListener('log', (e) => {
+    stream?.addEventListener('log', (e) => {
+      if (!active) return;
       const { id, lines } = JSON.parse(e.data);
       if (id === consoleId) {
         if (consoleLoading) consoleBuffer.push(...lines);
         else appendLogs(lines);
       }
     });
-    es.onerror = async () => {
+    stream?.addEventListener('error', () => {
+      if (!active) return;
+      lastLiveState = 0;
       setConn(false);
-      try {
-        const st = await api('GET', 'api/auth/status');
-        if (!st.authenticated) showAuth(st.setupRequired ? 'setup' : 'login');
-      } catch { /* portal offline; EventSource keeps retrying */ }
+      refreshSnapshot();
+    });
+    // A proxy can open the stream but buffer its events. Keep the list usable in that case.
+    const retry = setInterval(() => {
+      if (Date.now() - lastLiveState < liveTimeout) return;
+      setConn(false);
+      refreshSnapshot();
+    }, 3000);
+    disconnectDashboard = () => {
+      active = false;
+      clearInterval(retry);
+      snapshotRequest?.abort();
+      stream?.close();
     };
   }
 
   function setConn(on) {
     const el = $('#conn');
     el.className = `conn ${on ? 'on' : 'off'}`;
-    el.title = on ? '실시간 연결됨' : '포털과 연결이 끊겼습니다. 다시 연결하는 중…';
+    el.title = on ? '실시간 연결됨' : '실시간 연결을 기다리는 중입니다.';
   }
 
   // ---------- rendering ----------
   function render() {
     if (!S) return;
     renderTop();
-    renderStats();
-    renderBanners();
+    $('#btn-new').disabled = false;
+    if (isAdmin()) {
+      $('#btn-settings').disabled = false;
+      renderStats();
+      renderBanners();
+    }
     renderServers();
-    if ($('#dlg-settings').open) renderSettingsLive();
+    renderOpenServers();
+    if ($('#dlg-settings').open && isAdmin()) renderSettingsLive();
+    if ($('#dlg-sharing').open) renderSharing();
     if ($('#dlg-console').open) renderConsoleMeta();
+    if ($('#dlg-server').open && editingId && !serverById(editingId)) {
+      $('#dlg-server').close();
+      $('#server-form').reset();
+      $('#props-list').replaceChildren();
+      propsRequest += 1;
+    }
   }
 
   const hasBedrock = () => S.servers.some((s) => !isJava(s));
@@ -235,7 +367,7 @@
     chip.textContent = S.bds.current ? `BDS ${S.bds.current}` : '서버 프로그램 없음';
     chip.className = `chip${S.bds.current ? '' : ' warn'}`;
     // Without Bedrock servers a missing BDS isn't a problem worth a warning.
-    chip.hidden = !S.bds.current && !hasBedrock();
+    chip.hidden = !S.bds.current && (!isAdmin() || !hasBedrock());
   }
 
   function sizing(estGB) {
@@ -366,10 +498,10 @@
       if (!S.java.platformSupported) return '이 운영체제에서는 Java 서버를 실행할 수 없습니다.';
       if (!S.eulaAcceptedAt) return '편집에서 Minecraft EULA에 동의하면 실행할 수 있어요.';
     } else {
-      if (!S.bds.current) return '서버 프로그램을 먼저 설치하세요.';
+      if (!S.bds.current) return isAdmin() ? '서버 프로그램을 먼저 설치하세요.' : '관리자에게 Bedrock 서버 프로그램 설치를 요청하세요.';
       if (bdsBusy() && S.bds.task.version === S.bds.current) return '서버 프로그램 설치가 끝나면 실행할 수 있어요.';
     }
-    if (S.slots.used >= S.slots.max) return `빈 슬롯이 없습니다 (${S.slots.used}/${S.slots.max} 실행 중). 다른 서버를 정지하거나 설정에서 동시 실행 수를 늘리세요.`;
+    if (S.slots.used >= S.slots.max) return `빈 슬롯이 없습니다 (${S.slots.used}/${S.slots.max} 실행 중).`;
     return null;
   }
 
@@ -403,22 +535,24 @@
       <button class="icon-btn" type="button" data-copy="${esc(value)}" title="${label} 복사" aria-label="${label} 복사">${ICON.copy}</button>`;
   }
 
+  function addressRows(s) {
+    const h = S.hosts;
+    const address = (host) => isJava(s) ? javaAddress(host, s.port) : host;
+    const rows = [copyRow(h.public ? 'LAN 주소' : '서버 주소', address(h.lan))];
+    if (h.public) rows.push(copyRow('외부 주소', address(h.public)));
+    if (!isJava(s)) rows.push(copyRow('포트', String(s.port)));
+    return rows;
+  }
+
   function connectBlock(s) {
     const r = s.runtime;
-    const h = S.hosts;
-    let rows;
+    const rows = addressRows(s);
+    if (r.pin) rows.push(copyRow('비밀번호', r.pin, 'pin'));
     let help;
     if (isJava(s)) {
-      rows = [copyRow(h.public ? 'LAN 주소' : '서버 주소', javaAddress(h.lan, s.port))];
-      if (h.public) rows.push(copyRow('외부 주소', javaAddress(h.public, s.port)));
-      if (r.pin) rows.push(copyRow('비밀번호', r.pin, 'pin'));
       help = `런처에서 <b>${esc(s.javaVersion)}</b> 버전으로 실행 → 멀티플레이 → 「서버 추가」에 서버 주소를 넣고 접속하면${r.pin
         ? `, 채팅창(T)에 <code>${JAVA_TRIGGER} ${esc(r.pin)}</code>을 입력하면 됩니다.` : ' 바로 플레이할 수 있어요.'}`;
     } else {
-      rows = [copyRow(h.public ? 'LAN 주소' : '주소', h.lan)];
-      if (h.public) rows.push(copyRow('외부 주소', h.public));
-      rows.push(copyRow('포트', String(s.port)));
-      if (r.pin) rows.push(copyRow('비밀번호', r.pin, 'pin'));
       help = `마인크래프트 → 플레이 → 서버 → 「서버 추가」에서 주소와 포트를 넣고 접속하면${r.pin ? ', 뜨는 창에 비밀번호를 입력하면 됩니다.' : ' 바로 플레이할 수 있어요.'}`;
     }
     return `<div class="connect">
@@ -429,6 +563,36 @@
       </div>
       <p class="connect-help">${help}</p>
     </div>`;
+  }
+
+  const visibilityLabel = (s) => s.visibility === 'public' ? '공개' : '비공개';
+  const isServerOwner = (s) => s?.owner === account?.username;
+
+  function renderOpenServers() {
+    patch($('#open-servers'), S.openServers.map((s) => {
+      const rows = addressRows(s);
+      const hasPublicPin = s.visibility === 'public' && s.pin;
+      if (hasPublicPin) rows.push(copyRow('비밀번호', s.pin, 'pin'));
+      let help = '비밀번호 보호 꺼짐';
+      if (s.protect) {
+        if (s.visibility === 'private') help = '입장 비밀번호는 서버 소유자에게 문의하세요.';
+        else if (!hasPublicPin) help = '입장 비밀번호를 준비 중입니다.';
+        else help = isJava(s) ? `게임 채팅창에 <code>${JAVA_TRIGGER} ${esc(s.pin)}</code>을 입력하세요.` : '게임에서 뜨는 창에 입장 비밀번호를 입력하세요.';
+      }
+      return `<article class="card is-running">
+        <div class="card-head">
+          <div class="card-top"><span class="pill ok">실행 중</span><span class="edition-tag ${isJava(s) ? 'java' : 'bedrock'}">${isJava(s) ? 'Java' : 'Bedrock'} ${esc(s.version)}</span><span class="chip">${visibilityLabel(s)}</span></div>
+          <h3 class="card-title">${esc(s.name)}</h3>
+          <div class="card-meta">소유자 ${esc(s.owner)} · 접속 중 ${s.playerCount} / ${s.maxPlayers}명</div>
+        </div>
+        <div class="card-body"><div class="connect">
+          <dl class="kv">${rows.join('')}</dl>
+          <p class="connect-help">${help}</p>
+        </div></div>
+      </article>`;
+    }).join(''));
+    $('#open-empty').hidden = S.openServers.length > 0;
+    $('#open-server-count').textContent = S.openServers.length || '';
   }
 
   function playersBlock(s) {
@@ -462,13 +626,14 @@
 
   function cardParts(s) {
     const r = s.runtime;
+    const owned = isServerOwner(s);
     const st = STATUS[r.status] || STATUS.stopped;
     const now = Date.now();
     const uptime = r.status === 'running' && r.runningAt ? `<span class="uptime">${fmtDuration(now - r.runningAt)}</span>` : '';
     const head = `
-      <div class="card-top"><span class="pill ${st.cls}">${st.label}</span><span class="edition-tag ${isJava(s) ? 'java' : 'bedrock'}">${esc(editionLabel(s))}</span>${uptime}</div>
+      <div class="card-top"><span class="pill ${st.cls}">${st.label}</span><span class="edition-tag ${isJava(s) ? 'java' : 'bedrock'}">${esc(editionLabel(s))}</span><span class="chip">${visibilityLabel(s)}</span>${uptime}</div>
       <div class="card-title">${esc(s.name)}</div>
-      <div class="card-meta">${GAMEMODE[s.gamemode]} · ${DIFFICULTY[s.difficulty]} · 최대 ${s.maxPlayers}명 · 포트 ${s.port}</div>`;
+      <div class="card-meta">${owned ? '' : `소유자 ${esc(s.owner)} · `}${GAMEMODE[s.gamemode]} · ${DIFFICULTY[s.difficulty]} · 최대 ${s.maxPlayers}명 · 포트 ${s.port}</div>`;
 
     let body = '';
     const versionNote = !isJava(s) && r.version && S.bds.current && r.version !== S.bds.current
@@ -542,16 +707,20 @@
       default: {
         const reason = startBlockReason(s);
         foot = btn('start', r.status === 'error' ? '다시 실행' : '실행', ICON.play, 'primary', Boolean(reason), reason || '')
-          + btn('console', '로그', ICON.terminal) + btn('edit', '편집', ICON.edit) + btn('delete', '삭제', ICON.trash, 'ghost');
+          + btn('console', '로그', ICON.terminal) + btn('edit', '편집', ICON.edit);
+        if (owned) foot += btn('delete', '삭제', ICON.trash, 'ghost');
         if (reason) foot += `<span class="note">${esc(reason)}</span>`;
       }
+    }
+    if (owned) {
+      if (r.status === 'running') foot += btn('visibility', s.visibility === 'public' ? '비공개로 전환' : '공개로 전환', '');
+      foot += btn('sharing', '공동 관리', '');
     }
     return { head, body, foot };
   }
 
   const cards = new Map();
   function renderServers() {
-    const grid = $('#servers');
     const ids = new Set(S.servers.map((s) => s.id));
     for (const [id, el] of cards) {
       if (!ids.has(id)) {
@@ -559,7 +728,18 @@
         cards.delete(id);
       }
     }
-    S.servers.forEach((s, i) => {
+    const owned = S.servers.filter(isServerOwner);
+    const shared = S.servers.filter((s) => !isServerOwner(s));
+    renderServerCards($('#servers'), owned);
+    renderServerCards($('#shared-servers'), shared);
+    $('#empty').hidden = owned.length > 0;
+    $('#server-count').textContent = owned.length || '';
+    $('#shared-section').hidden = shared.length === 0;
+    $('#shared-server-count').textContent = shared.length || '';
+  }
+
+  function renderServerCards(grid, servers) {
+    servers.forEach((s, i) => {
       let el = cards.get(s.id);
       if (!el) {
         el = document.createElement('article');
@@ -573,8 +753,6 @@
       patch(el.querySelector('.card-body'), parts.body);
       patch(el.querySelector('.card-foot'), parts.foot);
     });
-    $('#empty').hidden = S.servers.length > 0;
-    $('#server-count').textContent = S.servers.length || '';
   }
 
   // ---------- actions ----------
@@ -620,11 +798,26 @@
       case 'pin':
         if (await confirmBox('새 비밀번호 발급', '이미 인증하고 플레이 중인 사람은 그대로 계속할 수 있고, 새로 접속하는 사람은 새 비밀번호를 입력해야 합니다.', '발급')) {
           return withBusy(btn, async () => {
-            const { pin } = await api('POST', `api/servers/${id}/pin`);
-            toast(`새 비밀번호: ${pin}`);
+            await api('POST', `api/servers/${id}/pin`);
+            toast('새 입장 비밀번호를 발급했습니다.');
           });
         }
         return;
+      case 'visibility':
+        if (s) return withBusy(btn, async () => {
+          const visibility = s.visibility === 'public' ? 'private' : 'public';
+          const updated = await api('PUT', `api/servers/${id}/visibility`, { visibility });
+          toast(`${visibilityLabel(updated)}로 변경했습니다.`);
+        });
+        return;
+      case 'sharing':
+        return openSharing(s);
+      case 'remove-manager':
+        return withBusy(btn, async () => {
+          const username = btn.dataset.username;
+          await api('DELETE', `api/servers/${id}/managers/${encodeURIComponent(username)}`);
+          toast(`${username}님의 공동 관리 권한을 해제했습니다.`);
+        });
       case 'share':
         if (s) {
           const ok = await copyText(shareText(s));
@@ -650,6 +843,12 @@
         return;
       case 'open-bds':
         return openSettings(true);
+      case 'approve-account':
+        return withBusy(btn, async () => {
+          const username = btn.dataset.username;
+          await api('POST', `api/admin/accounts/${encodeURIComponent(username)}/approve`);
+          toast(`${username}님의 가입 신청을 승인했습니다.`);
+        });
       case 'fw-check':
         return withBusy(btn, async () => {
           const fw = await api('POST', 'api/firewall/check');
@@ -661,14 +860,73 @@
 
   $('#btn-new').innerHTML = `${ICON.plus}<span>새 서버</span>`;
   $('#btn-new').addEventListener('click', () => openServerForm(null));
-  $('#btn-settings').innerHTML = `${ICON.sliders}<span class="label">설정</span>`;
+  $('#btn-settings').innerHTML = `${ICON.sliders}<span class="label">관리자 설정</span>`;
   $('#btn-settings').addEventListener('click', () => openSettings(false));
+  $('#btn-account').addEventListener('click', () => {
+    $('#pw-form').reset();
+    $('#pw-user').value = account.username;
+    $('#dlg-account').showModal();
+    $('#pw-current').focus();
+  });
   $('#btn-logout').innerHTML = `${ICON.logout}<span class="label">로그아웃</span>`;
   $('#btn-logout').addEventListener('click', async () => {
-    await api('POST', 'api/auth/logout').catch(() => {});
-    showAuth('login');
+    await withBusy($('#btn-logout'), async () => {
+      await api('POST', 'api/auth/logout');
+      showAuth('login');
+    });
   });
   for (const b of $$('.icon-btn[data-close]')) b.innerHTML = ICON.x;
+
+  // ---------- shared server management ----------
+  let sharingId = null;
+
+  function renderSharing() {
+    const s = serverById(sharingId);
+    if (!s || !isServerOwner(s)) {
+      $('#dlg-sharing').close();
+      return;
+    }
+    $('#sharing-server-name').textContent = s.name;
+    patch($('#sharing-members'), s.managers.length ? s.managers.map((username) => `
+      <div class="account-request">
+        <b>${esc(username)}</b>
+        <button type="button" class="btn sm" data-action="remove-manager" data-id="${s.id}" data-username="${esc(username)}" aria-label="${esc(username)} 공동 관리 해제">해제</button>
+      </div>`).join('') : '<p class="muted">등록된 공동 관리자가 없습니다.</p>');
+  }
+
+  function openSharing(s) {
+    if (!s || !isServerOwner(s)) return;
+    sharingId = s.id;
+    $('#sharing-form').reset();
+    $('#sharing-error').hidden = true;
+    renderSharing();
+    $('#dlg-sharing').showModal();
+    $('#sharing-username').focus();
+  }
+
+  $('#sharing-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = sharingId;
+    const input = $('#sharing-username');
+    const error = $('#sharing-error');
+    const button = $('#sharing-form button');
+    button.disabled = true;
+    error.hidden = true;
+    try {
+      await api('POST', `api/servers/${id}/managers`, { username: input.value });
+      if (sharingId === id && $('#dlg-sharing').open) {
+        input.value = '';
+        input.focus();
+      }
+    } catch (ex) {
+      if (sharingId === id && $('#dlg-sharing').open) {
+        error.textContent = ex.message;
+        error.hidden = false;
+      }
+    } finally {
+      button.disabled = false;
+    }
+  });
 
   // ---------- confirm dialog ----------
   function confirmBox(title, html, okLabel = '확인', danger = false) {
@@ -684,7 +942,7 @@
   }
 
   // ---------- server form ----------
-  const DEFAULTS = { name: '', gamemode: 'survival', difficulty: 'normal', maxPlayers: 10, levelSeed: '', port: '', udpPortStart: '', protect: true, onlineMode: true, allowCheats: false, viewDistance: 32, lanVisibility: false, memoryMB: 2048, javaVersion: '' };
+  const DEFAULTS = { name: '', gamemode: 'survival', difficulty: 'normal', maxPlayers: 10, levelSeed: '', port: '', udpPortStart: '', protect: true, visibility: 'private', onlineMode: true, allowCheats: false, viewDistance: 32, lanVisibility: false, memoryMB: 2048, javaVersion: '' };
   const EDITION_FORM = {
     bedrock: { viewDistance: 32, viewMin: 6, viewMax: 96, viewNote: '낮을수록 메모리와 CPU를 덜 씁니다. 기본 32.' },
     java: { viewDistance: 10, viewMin: 3, viewMax: 32, viewNote: '3~32. 낮을수록 메모리와 CPU를 덜 씁니다. 기본 10.' },
@@ -760,12 +1018,15 @@
 
   function openServerForm(id) {
     const s = id ? serverById(id) : null;
+    if (id && !s) return;
     editingId = s ? id : null;
     const form = $('#server-form');
     const edition = s ? s.edition || 'bedrock' : formEdition;
     const v = s ? { ...DEFAULTS, ...s } : { ...DEFAULTS, ...EDITION_FORM[edition], name: `서버 ${(S?.servers.length || 0) + 1}`, javaVersion: S.java.latest || '' };
     $('#server-form-title').textContent = s ? '서버 편집' : '새 서버';
     $('#server-form-submit').textContent = s ? '저장' : '만들기';
+    $('#visibility-field').hidden = Boolean(s && !isServerOwner(s));
+    form.elements.visibility.disabled = $('#visibility-field').hidden;
     fillJavaVersions(form.elements.javaVersion, v.javaVersion);
     for (const el of form.elements) {
       if (!el.name || !(el.name in v)) continue;
@@ -947,6 +1208,7 @@
       protect: f.protect.checked,
       onlineMode: f.onlineMode.checked,
     };
+    if (!f.visibility.disabled) body.visibility = f.visibility.value;
     if (java) {
       body.javaVersion = f.javaVersion.value;
       body.memoryMB = Number(f.memoryMB.value);
@@ -993,6 +1255,7 @@
 
   // ---------- settings ----------
   function openSettings(scrollToBds) {
+    if (!S || !isAdmin()) return;
     const st = S.settings;
     const sz = sizing(st.estRamPerServerGB);
     const range = $('#max-range');
@@ -1024,6 +1287,12 @@
   }
 
   function renderSettingsLive() {
+    const requests = S.pendingAccounts;
+    patch($('#account-requests'), requests.length ? requests.map(({ username, requestedAt }) => `
+      <div class="account-request">
+        <div><b>${esc(username)}</b><small class="muted">${esc(new Date(requestedAt).toLocaleString('ko-KR'))}</small></div>
+        <button class="btn sm primary" type="button" data-action="approve-account" data-username="${esc(username)}" aria-label="${esc(username)} 가입 승인">승인</button>
+      </div>`).join('') : '<p class="muted">대기 중인 가입 신청이 없습니다.</p>');
     const sz = sizing($('#est-ram').value);
     const range = $('#max-range');
     const auto = $('#max-auto').checked;
@@ -1165,11 +1434,12 @@
 
   $('#pw-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    withBusy(null, async () => {
+    withBusy(e.submitter, async () => {
       await api('POST', 'api/auth/password', { current: $('#pw-current').value, next: $('#pw-next').value });
-      $('#pw-current').value = '';
-      $('#pw-next').value = '';
-      toast('관리자 비밀번호를 바꿨습니다.');
+      $('#pw-form').reset();
+      $('#dlg-account').close();
+      if (account) connect();
+      toast('계정 비밀번호를 바꿨습니다.');
     });
   });
 
@@ -1227,6 +1497,7 @@
   }
 
   async function openConsole(id) {
+    if (!serverById(id)) return;
     consoleId = id;
     consoleSeq = 0;
     consoleBuffer = [];
@@ -1236,13 +1507,16 @@
     $('#dlg-console').showModal();
     try {
       const { lines } = await api('GET', `api/servers/${id}/logs`);
+      if (consoleId !== id || !$('#dlg-console').open) return;
       appendLogs(lines);
       appendLogs(consoleBuffer);
     } catch (ex) {
       toast(ex.message, 'error');
     } finally {
-      consoleLoading = false;
-      consoleBuffer = [];
+      if (consoleId === id) {
+        consoleLoading = false;
+        consoleBuffer = [];
+      }
     }
     const box = $('#console-log');
     box.scrollTop = box.scrollHeight;
@@ -1251,6 +1525,10 @@
 
   $('#dlg-console').addEventListener('close', () => {
     consoleId = null;
+    consoleBuffer = [];
+    $('#console-log').replaceChildren();
+    patch($('#console-players'), '');
+    $('#console-input').value = '';
   });
 
   $('#console-form').addEventListener('submit', (e) => {
@@ -1271,8 +1549,8 @@
     try {
       const st = await api('GET', 'api/auth/status');
       if (st.setupRequired) showAuth('setup');
-      else if (!st.authenticated) showAuth('login');
-      else showApp();
+      else if (!st.account) showAuth('login');
+      else showApp(st.account);
     } catch (ex) {
       document.body.textContent = `포털에 연결할 수 없습니다: ${ex.message}`;
     }

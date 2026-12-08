@@ -3,7 +3,7 @@ const express = require('express');
 const { PUBLIC_DIR } = require('./paths');
 const { HttpError } = require('./util');
 const { Store } = require('./store');
-const { Auth } = require('./auth');
+const { Auth, accountView, normalizeUsername } = require('./auth');
 const { BdsManager } = require('./bds');
 const { JavaManager, supportsProtect, PROTECT_MIN_VERSION } = require('./java');
 const { Manager } = require('./manager');
@@ -48,6 +48,10 @@ app.use((req, res, next) => {
 });
 app.use(express.json({ limit: '64kb' }));
 app.use(express.static(PUBLIC_DIR, { index: 'index.html', maxAge: 0 }));
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 // With TRUST_PROXY set, req.ip is the real visitor from X-Forwarded-For; otherwise it is the socket address.
@@ -56,31 +60,55 @@ const clientIp = (req) => req.ip || req.socket.remoteAddress || 'unknown';
 
 // ---------- auth ----------
 app.get('/api/auth/status', (req, res) => {
-  res.json({ setupRequired: auth.setupRequired, authenticated: auth.isAuthenticated(req) });
+  const account = auth.authenticate(auth.token(req));
+  res.json({ setupRequired: auth.setupRequired, authenticated: Boolean(account), account });
 });
 
 app.post('/api/auth/setup', (req, res) => {
-  auth.setup(req.body?.password);
-  auth.issue(res, req);
-  res.json({ ok: true });
+  const account = auth.setup(req.body?.password);
+  auth.issue(res, req, account);
+  res.json({ account: accountView(account) });
 });
 
 app.post('/api/auth/login', (req, res) => {
-  auth.login(clientIp(req), String(req.body?.password ?? ''));
-  auth.issue(res, req);
-  res.json({ ok: true });
+  const account = auth.login(clientIp(req), req.body?.username, req.body?.password);
+  auth.issue(res, req, account);
+  res.json({ account: accountView(account) });
+});
+
+app.post('/api/auth/register', (req, res) => {
+  auth.register(clientIp(req), req.body);
+  scheduleState();
+  res.status(201).json({ status: 'pending' });
 });
 
 app.post('/api/auth/logout', (req, res) => {
+  const token = auth.token(req);
+  auth.logout(token);
   auth.clear(res);
   res.json({ ok: true });
+  for (const [stream, sessionToken] of clients) if (sessionToken === token) stream.end();
 });
 
 app.use('/api', auth.middleware());
 
 app.post('/api/auth/password', (req, res) => {
-  auth.changePassword(String(req.body?.current ?? ''), req.body?.next);
-  auth.issue(res, req);
+  const account = auth.changePassword(req.account.username, req.body?.current, req.body?.next);
+  auth.issue(res, req, account);
+  scheduleState();
+  res.json({ ok: true });
+});
+
+function requireAdmin(req, res, next) {
+  if (req.account.role !== 'admin') throw new HttpError(403, '관리자만 사용할 수 있습니다.');
+  next();
+}
+
+app.use('/api/admin', requireAdmin);
+app.get('/api/admin/accounts', (req, res) => res.json({ pending: auth.pendingAccounts() }));
+app.post('/api/admin/accounts/:username/approve', (req, res) => {
+  auth.approve(req.params.username);
+  scheduleState();
   res.json({ ok: true });
 });
 
@@ -94,7 +122,7 @@ function hosts() {
   };
 }
 
-function publicSettings() {
+function portalSettings() {
   const c = store.config;
   return {
     maxConcurrent: c.maxConcurrent,
@@ -109,24 +137,53 @@ function publicSettings() {
   };
 }
 
-async function snapshot() {
+function sharedSnapshot() {
+  const { lan, public: publicHost } = hosts();
+  const { portBase, javaPortBase, eulaAcceptedAt } = store.config;
+  const { current, task } = bds.view();
+  const { platformSupported, latest, releases, installed, protectMinVersion } = java.view();
+  const { used, max } = manager.slots();
   return {
-    system: { ...system.specs(), disk: await system.diskInfo() },
-    settings: publicSettings(),
-    slots: manager.slots(),
-    bds: bds.view(),
-    java: java.view(),
-    eulaAcceptedAt: store.config.eulaAcceptedAt,
-    firewall: firewall.state,
-    hosts: hosts(),
-    servers: store.servers.map((s) => manager.serverView(s)),
+    capturedAt: Date.now(),
+    settings: { portBase, javaPortBase },
+    slots: { used, max },
+    bds: { current, task: task && { phase: task.phase, version: task.version } },
+    java: { platformSupported, latest, releases, installed, protectMinVersion },
+    eulaAcceptedAt,
+    hosts: { lan, public: publicHost },
+    openServers: store.servers.flatMap((server) => manager.openServerView(server) || []),
   };
 }
 
-app.get('/api/state', wrap(async (req, res) => res.json(await snapshot())));
+function canManageServer(server, username) {
+  return Boolean(server && (server.owner === username || server.managers.includes(username)));
+}
+
+function snapshotFor(account, shared, disk) {
+  const servers = store.servers.filter((s) => canManageServer(s, account.username)).map((s) => manager.serverView(s));
+  const state = { ...shared, account, servers };
+  if (account.role !== 'admin') return state;
+  return {
+    ...state,
+    system: { ...system.specs(), disk },
+    settings: portalSettings(),
+    slots: manager.slots(),
+    bds: bds.view(),
+    java: java.view(),
+    firewall: firewall.state,
+    hosts: hosts(),
+    pendingAccounts: auth.pendingAccounts(),
+  };
+}
+
+app.get('/api/state', wrap(async (req, res) => {
+  const disk = req.account.role === 'admin' ? await system.diskInfo() : null;
+  if (!auth.authenticate(req.sessionToken)) throw new HttpError(401, '로그인이 필요합니다.');
+  res.json(snapshotFor(req.account, sharedSnapshot(), disk));
+}));
 
 // ---------- live updates (Server-Sent Events) ----------
-const clients = new Set();
+const clients = new Map(); // response -> session token
 let stateTimer = null;
 let pendingLogs = new Map();
 let logTimer = null;
@@ -135,12 +192,29 @@ function send(res, event, data) {
   res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
+function streamAccount(res, token) {
+  if (res.destroyed || res.writableEnded) return null;
+  const account = auth.authenticate(token);
+  if (!account) res.end();
+  return account;
+}
+
 function scheduleState() {
   if (stateTimer || !clients.size) return;
   stateTimer = setTimeout(async () => {
-    stateTimer = null;
-    const data = await snapshot();
-    for (const res of clients) send(res, 'state', data);
+    try {
+      const hasAdmin = [...clients.values()].some((token) => auth.authenticate(token)?.role === 'admin');
+      const disk = hasAdmin ? await system.diskInfo() : null;
+      const shared = sharedSnapshot();
+      for (const [res, token] of clients) {
+        const account = streamAccount(res, token);
+        if (account) send(res, 'state', snapshotFor(account, shared, disk));
+      }
+    } catch (err) {
+      console.error('서버 상태를 보내지 못했습니다.', err);
+    } finally {
+      stateTimer = null;
+    }
   }, 150);
 }
 
@@ -166,24 +240,34 @@ manager.on('log', (id, entry) => {
       logTimer = null;
       const batch = pendingLogs;
       pendingLogs = new Map();
-      for (const [sid, lines] of batch) for (const res of clients) send(res, 'log', { id: sid, lines });
+      for (const [res, token] of clients) {
+        const account = streamAccount(res, token);
+        if (!account) continue;
+        for (const [sid, lines] of batch) {
+          if (canManageServer(store.getServer(sid), account.username)) send(res, 'log', { id: sid, lines });
+        }
+      }
     }, 200);
   }
 });
 setInterval(scheduleState, 3000).unref(); // keeps CPU/RAM figures fresh
 
 app.get('/api/events', wrap(async (req, res) => {
+  const disk = req.account.role === 'admin' ? await system.diskInfo() : null;
+  if (res.destroyed) return;
+  if (!auth.authenticate(req.sessionToken)) throw new HttpError(401, '로그인이 필요합니다.');
+  const state = snapshotFor(req.account, sharedSnapshot(), disk);
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
-    'Cache-Control': 'no-cache, no-transform',
+    'Cache-Control': 'no-store, no-transform',
     Connection: 'keep-alive',
     'X-Accel-Buffering': 'no',
   });
   res.write('retry: 3000\n\n');
-  clients.add(res);
-  send(res, 'state', await snapshot());
+  clients.set(res, req.sessionToken);
+  send(res, 'state', state);
   const ping = setInterval(() => res.write(': ping\n\n'), 25000);
-  req.on('close', () => {
+  res.on('close', () => {
     clearInterval(ping);
     clients.delete(res);
   });
@@ -198,7 +282,7 @@ function numberIn(v, min, max, label, integer = true) {
   return n;
 }
 
-app.put('/api/settings', (req, res) => {
+app.put('/api/settings', requireAdmin, (req, res) => {
   const b = req.body || {};
   const c = store.config;
   const next = {};
@@ -228,38 +312,38 @@ app.put('/api/settings', (req, res) => {
   Object.assign(c, next);
   store.saveConfig();
   scheduleState();
-  res.json({ ok: true, settings: publicSettings() });
+  res.json({ ok: true, settings: portalSettings() });
 });
 
 // ---------- Windows Firewall (read-only check) ----------
-app.post('/api/firewall/check', wrap(async (req, res) => res.json(await firewall.check())));
+app.post('/api/firewall/check', requireAdmin, wrap(async (req, res) => res.json(await firewall.check())));
 
 // ---------- Bedrock Dedicated Server versions ----------
-app.get('/api/bds/latest', wrap(async (req, res) => {
+app.get('/api/bds/latest', requireAdmin, wrap(async (req, res) => {
   await bds.checkLatest(true);
   scheduleState();
   res.json(bds.view());
 }));
 
-app.post('/api/bds/install', wrap(async (req, res) => {
+app.post('/api/bds/install', requireAdmin, wrap(async (req, res) => {
   const task = await bds.installLatest({ agreeEula: req.body?.agreeEula === true });
   res.status(202).json({ task });
 }));
 
-app.put('/api/bds/current', (req, res) => {
+app.put('/api/bds/current', requireAdmin, (req, res) => {
   bds.setCurrent(String(req.body?.version || ''));
   res.json(bds.view());
 });
 
 // ---------- Java Edition versions ----------
-app.get('/api/java/versions', wrap(async (req, res) => {
+app.get('/api/java/versions', requireAdmin, wrap(async (req, res) => {
   await java.checkVersions(true);
   scheduleState();
   res.json(java.view());
 }));
 
 // Downloads a version ahead of its first start (it is also downloaded automatically when a server needs it).
-app.post('/api/java/install', (req, res) => {
+app.post('/api/java/install', requireAdmin, (req, res) => {
   const version = String(req.body?.version || '');
   if (!java.isValidVersion(version)) throw new HttpError(400, '내려받을 수 없는 버전입니다.');
   acceptEula(req.body);
@@ -326,20 +410,62 @@ function checkServerBody(body, existing) {
 }
 
 app.post('/api/servers', (req, res) => {
-  const server = store.createServer(checkServerBody(req.body, null));
+  const server = store.createServer(checkServerBody(req.body, null), req.account.username);
   scheduleState();
   res.status(201).json(manager.serverView(server));
 });
 
+function requireManagedServer(id, username) {
+  const server = store.getServer(id);
+  if (!canManageServer(server, username)) throw new HttpError(404, '서버를 찾을 수 없습니다.');
+  return server;
+}
+
+function checkServerOwner(req) {
+  if (req.minecraftServer.owner !== req.account.username) throw new HttpError(403, '서버 소유자만 변경할 수 있습니다.');
+}
+
+function requireServerOwner(req, res, next) {
+  checkServerOwner(req);
+  next();
+}
+
+app.use('/api/servers/:id', (req, res, next) => {
+  req.minecraftServer = requireManagedServer(req.params.id, req.account.username);
+  next();
+});
+
 app.patch('/api/servers/:id', (req, res) => {
+  const existing = req.minecraftServer;
+  if (req.body?.visibility !== undefined) checkServerOwner(req);
   requireStopped(req.params.id);
-  const server = store.updateServer(req.params.id, checkServerBody(req.body, store.requireServer(req.params.id)));
+  const server = store.updateServer(req.params.id, checkServerBody(req.body, existing));
   scheduleState();
   res.json(manager.serverView(server));
 });
 
-app.delete('/api/servers/:id', (req, res) => {
-  store.requireServer(req.params.id);
+app.put('/api/servers/:id/visibility', requireServerOwner, (req, res) => {
+  const server = store.updateServer(req.params.id, { visibility: req.body?.visibility ?? null });
+  scheduleState();
+  res.json(manager.serverView(server));
+});
+
+app.post('/api/servers/:id/managers', requireServerOwner, (req, res) => {
+  const username = normalizeUsername(req.body?.username);
+  if (auth.account(username)?.status !== 'approved') throw new HttpError(400, '승인된 계정 아이디를 입력하세요.');
+  if (username === req.minecraftServer.owner) throw new HttpError(400, '서버 소유자는 이미 관리 권한이 있습니다.');
+  const { managers } = store.setServerManager(req.params.id, username, true);
+  scheduleState();
+  res.json({ managers });
+});
+
+app.delete('/api/servers/:id/managers/:username', requireServerOwner, (req, res) => {
+  const { managers } = store.setServerManager(req.params.id, normalizeUsername(req.params.username), false);
+  scheduleState();
+  res.json({ managers });
+});
+
+app.delete('/api/servers/:id', requireServerOwner, (req, res) => {
   requireStopped(req.params.id);
   const trashed = instance.moveToTrash(req.params.id);
   store.removeServer(req.params.id);
@@ -350,7 +476,7 @@ app.delete('/api/servers/:id', (req, res) => {
 
 app.post('/api/servers/:id/start', wrap(async (req, res) => {
   await manager.start(req.params.id);
-  res.json(manager.serverView(store.requireServer(req.params.id)));
+  res.json(manager.serverView(requireManagedServer(req.params.id, req.account.username)));
 }));
 
 app.post('/api/servers/:id/stop', wrap(async (req, res) => {
@@ -359,30 +485,25 @@ app.post('/api/servers/:id/stop', wrap(async (req, res) => {
 }));
 
 app.post('/api/servers/:id/kill', (req, res) => {
-  store.requireServer(req.params.id);
   manager.kill(req.params.id);
   res.json({ ok: true });
 });
 
 app.post('/api/servers/:id/pin', (req, res) => {
-  store.requireServer(req.params.id);
   res.json({ pin: manager.newPin(req.params.id) });
 });
 
 app.post('/api/servers/:id/command', (req, res) => {
-  store.requireServer(req.params.id);
   manager.command(req.params.id, req.body?.command);
   res.json({ ok: true });
 });
 
 app.post('/api/servers/:id/kick', (req, res) => {
-  store.requireServer(req.params.id);
   manager.kickPlayer(req.params.id, req.body?.name);
   res.json({ ok: true });
 });
 
 app.get('/api/servers/:id/logs', (req, res) => {
-  store.requireServer(req.params.id);
   res.json({ lines: manager.logs(req.params.id, Number(req.query.since) || 0) });
 });
 

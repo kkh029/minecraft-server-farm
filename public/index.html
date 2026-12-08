@@ -5,27 +5,33 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>마인크래프트 서버 팜</title>
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="style.css">
-  <script src="app.js" defer></script>
+  <link rel="stylesheet" href="style.css?v=dashboard-state">
+  <script src="app.js?v=dashboard-state" defer></script>
 </head>
 <body>
-  <!-- 로그인 / 최초 설정 -->
+  <!-- 로그인 / 가입 / 최초 설정 -->
   <div id="auth" class="auth" hidden>
     <form id="auth-form" class="auth-card" autocomplete="on">
       <div class="brand brand-lg"><span class="logo" aria-hidden="true"></span><span>마인크래프트 서버 팜</span></div>
-      <h1 id="auth-title">관리자 로그인</h1>
-      <p id="auth-desc" class="muted">포털 관리자 비밀번호를 입력하세요.</p>
-      <input type="text" name="username" value="admin" autocomplete="username" hidden>
+      <h1 id="auth-title">로그인</h1>
+      <p id="auth-desc" class="muted">포털 계정으로 로그인하세요.</p>
+      <label class="field">
+        <span>아이디</span>
+        <input id="auth-user" type="text" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32" required>
+        <small id="auth-user-hint" hidden>영문, 숫자, 밑줄(_), 하이픈(-)으로 3~32자</small>
+      </label>
       <label class="field">
         <span>비밀번호</span>
-        <input id="auth-pw" type="password" autocomplete="current-password" required minlength="1">
+        <input id="auth-pw" type="password" autocomplete="current-password" required maxlength="200">
       </label>
       <label class="field" id="auth-pw2-wrap" hidden>
         <span>비밀번호 확인</span>
-        <input id="auth-pw2" type="password" autocomplete="new-password">
+        <input id="auth-pw2" type="password" autocomplete="new-password" maxlength="200">
       </label>
-      <p id="auth-error" class="form-error" hidden></p>
+      <p id="auth-error" class="form-error" role="alert" hidden></p>
+      <p id="auth-notice" class="auth-notice" role="status" hidden></p>
       <button class="btn primary block" type="submit" id="auth-submit">로그인</button>
+      <button class="btn ghost block" type="button" id="auth-switch">가입 신청</button>
     </form>
   </div>
 
@@ -37,24 +43,39 @@
         <span id="bds-chip" class="chip"></span>
         <span id="conn" class="conn" title="실시간 연결 상태"></span>
         <div class="spacer"></div>
-        <button id="btn-settings" class="btn ghost" type="button"></button>
-        <button id="btn-logout" class="btn ghost" type="button"></button>
+        <button id="btn-account" class="btn ghost account-button" type="button" aria-label="계정 설정"></button>
+        <button id="btn-settings" class="btn ghost" type="button" aria-label="관리자 설정" hidden></button>
+        <button id="btn-logout" class="btn ghost" type="button" aria-label="로그아웃"></button>
       </div>
     </header>
 
     <main class="wrap">
-      <section id="stats" class="stats" aria-label="시스템 상태"></section>
-      <div id="banners"></div>
+      <p id="dashboard-status" class="notice" role="status" hidden></p>
+      <section id="stats" class="stats" aria-label="시스템 상태" hidden></section>
+      <div id="banners" hidden></div>
 
-      <div class="section-head">
-        <h2>서버 <span id="server-count" class="count"></span></h2>
-        <button id="btn-new" class="btn primary" type="button"></button>
-      </div>
-      <section id="servers" class="grid" aria-live="polite"></section>
-      <div id="empty" class="empty" hidden>
-        <p class="empty-title">아직 서버가 없어요</p>
-        <p class="muted">「새 서버」로 첫 월드를 만들어 보세요. 서버마다 따로 월드와 포트를 가집니다.</p>
-      </div>
+      <section id="my-server-section" class="server-section" aria-labelledby="my-servers-title" hidden>
+        <div class="section-head">
+          <h2 id="my-servers-title">내 서버 <span id="server-count" class="count"></span></h2>
+          <button id="btn-new" class="btn primary" type="button" disabled></button>
+        </div>
+        <div id="servers" class="grid" aria-live="polite"></div>
+        <div id="empty" class="empty" hidden>
+          <p class="empty-title">아직 서버가 없어요</p>
+          <p class="muted">「새 서버」로 첫 월드를 만들어 보세요.</p>
+        </div>
+      </section>
+
+      <section id="shared-section" class="server-section" aria-labelledby="shared-servers-title" hidden>
+        <div class="section-head"><h2 id="shared-servers-title">공유받은 서버 <span id="shared-server-count" class="count"></span></h2></div>
+        <div id="shared-servers" class="grid" aria-live="polite"></div>
+      </section>
+
+      <section id="open-server-section" class="server-section" aria-labelledby="open-servers-title" hidden>
+        <div class="section-head"><h2 id="open-servers-title">열려 있는 서버 <span id="open-server-count" class="count"></span></h2></div>
+        <div id="open-servers" class="grid" aria-live="polite"></div>
+        <div id="open-empty" class="empty open-empty" hidden><p class="muted">지금 실행 중인 서버가 없습니다.</p></div>
+      </section>
     </main>
   </div>
 
@@ -141,6 +162,14 @@
           <input type="checkbox" name="protect">
           <span><b>비밀번호 보호</b> <span class="muted" id="protect-desc"></span></span>
         </label>
+        <label class="field" id="visibility-field">
+          <span>열려 있는 서버 목록 공개 설정</span>
+          <select name="visibility">
+            <option value="private">비공개 · 소유자와 공동 관리자만 확인</option>
+            <option value="public">공개 · 입장 비밀번호를 모든 계정에 표시</option>
+          </select>
+          <small>서버가 실행 중이면 접속 주소와 포트는 모든 계정에 표시됩니다.</small>
+        </label>
         <label class="check" id="eula-row" data-edition="java">
           <input type="checkbox" name="agreeEula">
           <span><a href="https://www.minecraft.net/eula" target="_blank" rel="noopener noreferrer">Minecraft 최종 사용자 사용권 계약(EULA)</a>에 동의합니다. <span class="muted">— Java 서버 프로그램은 Mojang 공식 서버에서 내려받으며, EULA에 동의해야 실행됩니다.</span></span>
@@ -192,14 +221,40 @@
     </form>
   </dialog>
 
+  <dialog id="dlg-sharing" class="dialog dialog-small" aria-labelledby="sharing-title">
+    <div class="dialog-body">
+      <header class="dialog-head">
+        <h3 id="sharing-title">공동 관리</h3>
+        <button type="button" class="icon-btn" data-close aria-label="닫기"></button>
+      </header>
+      <div class="dialog-scroll">
+        <p id="sharing-server-name" class="card-title"></p>
+        <p class="muted">추가한 계정에서 서버 설정, 실행·정지, 콘솔, 입장 비밀번호를 관리할 수 있습니다.</p>
+        <form id="sharing-form" class="sharing-form">
+          <label class="field">
+            <span>추가할 계정 아이디</span>
+            <input id="sharing-username" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32" required>
+          </label>
+          <button type="submit" class="btn primary">추가</button>
+          <p id="sharing-error" class="form-error" role="alert" hidden></p>
+        </form>
+        <div id="sharing-members" class="account-requests" aria-live="polite"></div>
+      </div>
+    </div>
+  </dialog>
+
   <!-- 설정 -->
   <dialog id="dlg-settings" class="dialog dialog-wide">
     <div class="dialog-body">
       <header class="dialog-head">
-        <h3>설정</h3>
+        <h3>관리자 설정</h3>
         <button type="button" class="icon-btn" data-close aria-label="닫기"></button>
       </header>
       <div class="dialog-scroll">
+        <section class="set-section">
+          <h4>가입 신청</h4>
+          <div id="account-requests" class="account-requests" aria-live="polite"></div>
+        </section>
         <form id="settings-form">
           <section class="set-section">
             <h4>동시 실행 수</h4>
@@ -310,25 +365,34 @@
           <p class="hint">Java 서버는 서버마다 게임 버전을 고릅니다. 고른 버전의 서버 프로그램과, 그 버전에 맞는 Java 실행 환경을 Mojang 공식 서버에서 받아 <code>data/java</code>에 둡니다 (처음 실행할 때 자동으로 받으므로 미리 받지 않아도 됩니다). 플레이어는 런처에서 서버와 같은 버전을 골라 접속합니다.</p>
         </section>
 
-        <section class="set-section">
-          <h4>관리자 비밀번호 변경</h4>
-          <form id="pw-form" class="row2">
-            <input type="text" name="username" value="admin" autocomplete="username" hidden>
-            <label class="field">
-              <span>현재 비밀번호</span>
-              <input type="password" id="pw-current" autocomplete="current-password" required>
-            </label>
-            <label class="field">
-              <span>새 비밀번호 (8자 이상)</span>
-              <input type="password" id="pw-next" autocomplete="new-password" minlength="8" required>
-            </label>
-            <div class="set-actions full">
-              <button type="submit" class="btn">비밀번호 변경</button>
-            </div>
-          </form>
-        </section>
       </div>
     </div>
+  </dialog>
+
+  <dialog id="dlg-account" class="dialog dialog-small">
+    <form id="pw-form" class="dialog-body">
+      <header class="dialog-head">
+        <h3>계정 비밀번호 변경</h3>
+        <button type="button" class="icon-btn" data-close aria-label="닫기"></button>
+      </header>
+      <div class="dialog-scroll account-fields">
+        <label class="field">
+          <span>아이디</span>
+          <input id="pw-user" type="text" name="username" autocomplete="username" readonly>
+        </label>
+        <label class="field">
+          <span>현재 비밀번호</span>
+          <input type="password" id="pw-current" autocomplete="current-password" maxlength="200" required>
+        </label>
+        <label class="field">
+          <span>새 비밀번호 (8자 이상)</span>
+          <input type="password" id="pw-next" autocomplete="new-password" minlength="8" maxlength="200" required>
+        </label>
+      </div>
+      <footer class="dialog-foot">
+        <button type="submit" class="btn primary">비밀번호 변경</button>
+      </footer>
+    </form>
   </dialog>
 
   <!-- 콘솔 -->
