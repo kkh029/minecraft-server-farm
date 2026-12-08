@@ -90,8 +90,12 @@ try {
       -Description '마인크래프트 서버 팜 포털이 실행하는 Java Edition 서버' | Out-Null
   }
 
-  $node = (Get-Command node.exe -ErrorAction SilentlyContinue).Source
-  if ($node) {
+  # The portal's node.exe: the copy autostart-setup.ps1 makes for the boot task, and the one on PATH (start.bat).
+  $nodes = @(@(
+      (Join-Path $env:ProgramFiles 'MinecraftServerFarm\node.exe'),
+      (Get-Command node.exe -ErrorAction SilentlyContinue).Source
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -Unique)
+  foreach ($node in $nodes) {
     New-NetFirewallRule -DisplayName 'Minecraft Server Farm - 웹 포털' -Group $Group -Direction Inbound `
       -Action Allow -Program $node -Protocol TCP -LocalPort $PortalPort -Profile $profiles `
       -Description '마인크래프트 서버 팜 웹 포털' | Out-Null
@@ -105,8 +109,8 @@ try {
   Write-Host '완료했습니다.' -ForegroundColor Green
   Write-Host "  서버 슬롯 1~$Slots 허용 규칙: $DataDir\slots\<번호>\bedrock_server.exe"
   Write-Host "  Java 서버 허용 규칙 $($javaRuntimes.Count)개: $runtimeDir\<이름>\bin\java.exe"
-  if ($node) { Write-Host "  웹 포털 허용 규칙: $node (TCP $PortalPort, Bedrock 접속 TCP $GamePorts)" }
-  else { Write-Host '  node.exe를 찾지 못해 웹 포털 규칙은 만들지 않았습니다.' -ForegroundColor Yellow }
+  foreach ($node in $nodes) { Write-Host "  웹 포털 허용 규칙: $node (TCP $PortalPort, Bedrock 접속 TCP $GamePorts)" }
+  if (-not $nodes.Count) { Write-Host '  node.exe를 찾지 못해 웹 포털 규칙은 만들지 않았습니다.' -ForegroundColor Yellow }
   Write-Host "  지운 예전 규칙: $($old.Count + $prompted.Count)개"
   Write-Host "  적용 네트워크: $(if ($IncludePublic) { '모든 네트워크' } else { '개인, 도메인' })"
   Write-Host ''
