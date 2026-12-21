@@ -1082,7 +1082,9 @@
     form.elements.visibility.disabled = $('#visibility-field').hidden;
     fillJavaVersions(form.elements.javaVersion, v.javaVersion);
     for (const el of form.elements) {
-      if (!el.name || !(el.name in v)) continue;
+      // Radio buttons keep their own values; which one is checked is set below (writing `value` would turn both
+      // edition radios into the server's edition).
+      if (!el.name || el.type === 'radio' || !(el.name in v)) continue;
       if (el.type === 'checkbox') el.checked = Boolean(v[el.name]);
       else el.value = v[el.name] ?? '';
     }
