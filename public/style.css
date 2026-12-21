@@ -284,7 +284,7 @@ p { margin: 0; }
 .dialog-scroll { overflow: auto; padding: 4px 20px 16px; display: grid; gap: 14px; }
 .dialog-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 20px; border-top: 1px solid var(--border); }
 
-.field { display: grid; gap: 5px; min-width: 0; }
+.field { display: grid; gap: 5px; min-width: 0; align-content: start; }
 .field > span { font-size: 13px; font-weight: 600; color: var(--text-2); }
 .field small { font-size: 12px; color: var(--text-3); }
 .field.narrow { max-width: 280px; }
@@ -327,6 +327,13 @@ input[type="range"] { height: auto; padding: 0; border: 0; accent-color: var(--a
 .advanced[open] { padding-bottom: 14px; }
 .advanced summary { cursor: pointer; font-weight: 600; font-size: 14px; padding: 8px 0; color: var(--text-2); }
 .advanced[open] > :not(summary) { margin-top: 12px; }
+.howto { margin-left: 28px; font-size: 13px; color: var(--text-2); line-height: 1.6; }
+.advanced[open] > .howto { margin-top: 4px; }
+.howto summary { cursor: pointer; color: var(--accent); font-weight: 600; width: fit-content; }
+.howto ol { margin: 6px 0 0; padding-left: 20px; }
+.howto li + li { margin-top: 3px; }
+.howto p { margin: 6px 0 0; }
+.howto code { font-family: var(--mono); font-size: 0.92em; background: var(--surface-2); padding: 1px 5px; border-radius: 5px; white-space: nowrap; }
 
 .set-section { display: grid; gap: 12px; padding: 18px 0; border-bottom: 1px solid var(--border); }
 .set-section:first-child { padding-top: 6px; }
