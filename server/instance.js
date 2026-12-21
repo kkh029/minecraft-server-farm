@@ -5,6 +5,7 @@ const { INSTANCES_DIR, SLOTS_DIR, TRASH_DIR, BDS_DIR, BDS_EXE, AUTHPACK_SRC, IS_
 const { UDP_BLOCK } = require('./store');
 const { PORTAL_DEFAULTS, JAVA_PORTAL_DEFAULTS, JAVA_PER_SERVER, parseJavaProperties, escapeJava } = require('./properties');
 const javaauth = require('./javaauth');
+const leveldat = require('./leveldat');
 const { supportsProtect } = require('./java');
 
 // Two kinds of folders:
@@ -226,6 +227,23 @@ function writeProperties(n, version, server, { internalPort = null } = {}) {
   fs.writeFileSync(path.join(slotDir(n), 'server.properties'), text);
 }
 
+// BDS reads `gamemode` from server.properties only when it creates the world (or with force-gamemode=true); after
+// that the world keeps its own default game mode in level.dat, so changing it in the portal did nothing. Difficulty
+// and allow-cheats BDS does apply on every start (checked on BDS 1.26.66 and 1.26.70). So before each start, while
+// the server is stopped, the portal writes the chosen game mode into level.dat itself.
+const GAME_TYPES = { survival: 0, creative: 1, adventure: 2 };
+
+// Returns true when level.dat was changed. No world yet: false, BDS creates it with the game mode from
+// server.properties.
+function syncWorldGameMode(id, gamemode) {
+  const file = path.join(worldDir(id), 'level.dat');
+  const want = GAME_TYPES[gamemode];
+  if (want === undefined || !fs.existsSync(file)) return false;
+  const previous = leveldat.writeInt(file, 'GameType', want);
+  if (previous === null) throw new Error('level.dat에 게임 모드 항목(GameType)이 없습니다.');
+  return previous !== want;
+}
+
 // ---------- password behavior pack ----------
 
 function authConfigSource(opts) {
@@ -362,6 +380,7 @@ module.exports = {
   attachSlot,
   detachSlot,
   writeProperties,
+  syncWorldGameMode,
   writeAuthPack,
   updateAuthPin,
   hasIdentityKey,
