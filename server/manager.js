@@ -20,6 +20,7 @@ const ACTIVE = new Set(['preparing', 'starting', 'running', 'stopping', 'orphane
 const LOG_LIMIT = 1500;
 const STOP_TIMEOUT_MS = 45000;
 const AUTH_READY_GRACE_MS = 5000;
+const GAMEMODE_LABELS = { survival: '서바이벌', creative: '크리에이티브', adventure: '어드벤처' };
 
 const RE = {
   started: /Server started\./,
@@ -214,6 +215,14 @@ class Manager extends EventEmitter {
           timeoutSec: this.store.config.authTimeoutSec,
           maxFails: this.store.config.authMaxFails,
         });
+        // Not fatal: the server then runs with the game mode the world already has.
+        try {
+          if (instance.syncWorldGameMode(id, server.gamemode)) {
+            this.portalLog(id, rt, `월드의 기본 게임 모드를 ${GAMEMODE_LABELS[server.gamemode]}로 바꿨습니다.`);
+          }
+        } catch (err) {
+          this.portalLog(id, rt, `월드의 게임 모드를 바꾸지 못해 월드에 저장된 게임 모드로 실행합니다: ${err.message}`);
+        }
       }
       rt.pin = rt.protect ? pin : null;
       this.spawnProcess(id, server, rt);

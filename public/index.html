@@ -131,6 +131,7 @@
               <option value="creative">크리에이티브</option>
               <option value="adventure">어드벤처</option>
             </select>
+            <small data-edition="bedrock">이미 있는 월드에도 다음에 실행할 때 적용됩니다.</small>
           </label>
           <label class="field">
             <span>난이도</span>
@@ -183,7 +184,7 @@
           </label>
           <label class="check" data-edition="bedrock">
             <input type="checkbox" name="allowCheats">
-            <span>치트(명령어) 허용</span>
+            <span>치트(명령어) 허용 <span class="muted">— /give, /gamemode 같은 명령어는 관리자(OP)만 쓸 수 있습니다. 플레이어가 접속해 있을 때 콘솔에 <code>op "게이머태그"</code>를 입력해 권한을 주세요.</span></span>
           </label>
           <label class="check" data-edition="bedrock">
             <input type="checkbox" name="lanVisibility">

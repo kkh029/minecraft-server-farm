@@ -53,7 +53,7 @@ const ON_OFF = { true: '켜기', false: '끄기' };
 const VALIDATION_MODES = { disabled: '끄기', observe: '기록만', enforce: '강제' };
 
 const META = {
-  'force-gamemode': { group: 'gameplay', type: 'bool', label: '게임 모드 강제', help: '켜면 월드를 만든 뒤 바꾼 게임 모드도 플레이어에게 적용합니다. 끄면 월드를 처음 만들 때의 게임 모드를 유지합니다.' },
+  'force-gamemode': { group: 'gameplay', type: 'bool', label: '게임 모드 강제', help: '켜면 접속하는 플레이어에게 서버의 게임 모드를 강제로 적용합니다. 꺼 두어도 포털이 실행할 때마다 「게임 모드」를 월드의 기본 게임 모드로 맞춥니다.' },
   'allow-list': { group: 'players', type: 'bool', label: '허용 목록(allowlist)만 접속', help: '켜면 allowlist.json에 등록된 게이머태그만 들어올 수 있습니다. 콘솔에서 allowlist add <게이머태그>로 추가하세요. 포털은 비밀번호로 보호하므로 기본은 꺼짐입니다.', warnWhen: 'true', warn: '허용 목록에 아무도 없으면 아무도 접속할 수 없습니다.' },
   'default-player-permission-level': { group: 'players', type: 'enum', options: ['visitor', 'member', 'operator'], optionLabels: { visitor: '방문자 (구경만 가능)', member: '멤버', operator: '관리자 (OP)' }, label: '처음 들어온 플레이어의 권한', help: '처음 접속한 플레이어가 받는 권한입니다. 관리자로 두면 누구나 명령어를 쓸 수 있습니다.', warnWhen: 'operator', warn: '모든 새 플레이어가 관리자 권한을 받습니다.' },
   'allow-player-joining': { group: 'players', type: 'bool', label: '플레이어 접속 허용', help: '끄면 스크립트가 따로 허락하지 않는 한 아무도 접속할 수 없습니다.', warnWhen: 'false', warn: '끄면 아무도 접속할 수 없습니다.' },
